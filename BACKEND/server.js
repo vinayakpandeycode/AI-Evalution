@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const express = require("express");
@@ -7,6 +8,9 @@ const session = require("express-session");
 const passport = require("passport");
 const cookieParser = require("cookie-parser");
 
+const { getJwtSecret } = require("./utils/authConfig");
+const { getTextModel, getVisionModel } = require("./utils/openRouterClient");
+
 require("./utils/passport");
 
 const evaluationRoutes = require("./routes/EvaluationRoute");
@@ -14,261 +18,159 @@ const marksRoutes = require("./routes/MarksRoute");
 const authRoutes = require("./routes/authRoutes");
 const pptRoutes = require("./routes/pptRoutes");
 const aiRoutes = require("./routes/AIRoute");
+const studyRoutes = require("./routes/studyRoutes");
 
 const app = express();
 
-/**
- * =========================================================
- * CORS CONFIGURATION
- * =========================================================
- */
-
+// CORS CONFIGURATION
 const allowedOrigins = [
   process.env.CLIENT_URL,
-
-  // Local development
   "http://localhost:5173",
+  "http://127.0.0.1:5173",
   "http://localhost:3000",
-
-  // Production frontend
+  "https://ai-evuation.vercel.app",
   "https://ai-evalution-jade.vercel.app",
-
-  // Current Vercel frontend deployment
   "https://ai-evalution-qhwf.vercel.app",
 ].filter(Boolean);
 
-console.log("🌐 Allowed CORS origins:");
+console.log("Allowed CORS origins:");
 console.log(allowedOrigins);
 
 app.use(
   cors({
-    origin: function (origin, callback) {
-      // Requests without Origin
-      // Example: Postman / server-to-server requests
-      if (!origin) {
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
 
-      if (allowedOrigins.includes(origin)) {
-        console.log("✅ CORS allowed:", origin);
-        return callback(null, true);
-      }
-
-      console.error("❌ CORS blocked origin:", origin);
-
-      return callback(
-        new Error("Not allowed by CORS")
-      );
+      console.error("CORS blocked origin:", origin);
+      return callback(new Error("Not allowed by CORS"));
     },
-
     credentials: true,
-
-    methods: [
-      "GET",
-      "POST",
-      "PUT",
-      "PATCH",
-      "DELETE",
-      "OPTIONS",
-    ],
-
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-    ],
-
+    preflightContinue: false,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
     optionsSuccessStatus: 204,
   })
 );
 
-/**
- * =========================================================
- * BODY PARSING
- * =========================================================
- */
+// BODY PARSING
+app.use(express.json({ limit: "1mb" }));
 
-app.use(express.json());
-
-/**
- * =========================================================
- * COOKIE PARSER
- * =========================================================
- */
-
+// COOKIE PARSER
 app.use(cookieParser());
 
-/**
- * =========================================================
- * SESSION
- * =========================================================
- */
-
+// SESSION
 app.use(
   session({
-    secret:
-      process.env.JWT_SECRET ||
-      "temporary-development-secret",
-
+    secret: getJwtSecret(),
     resave: false,
-
     saveUninitialized: false,
-
     cookie: {
-      secure:
-        process.env.NODE_ENV === "production",
-
+      secure: process.env.NODE_ENV === "production",
       sameSite:
-        process.env.NODE_ENV === "production"
-          ? "none"
-          : "lax",
-
+        process.env.NODE_ENV === "production" ? "none" : "lax",
       httpOnly: true,
     },
   })
 );
 
-/**
- * =========================================================
- * PASSPORT
- * =========================================================
- */
-
+// PASSPORT
 app.use(passport.initialize());
-
 app.use(passport.session());
 
-/**
- * =========================================================
- * MONGODB
- * =========================================================
- */
+// MONGODB
+if (!process.env.MONGO_URI) {
+  console.error("MONGO_URI is not configured.");
+} else {
+  mongoose
+    .connect(process.env.MONGO_URI)
+    .then(() => {
+      console.log("MongoDB Connected");
+    })
+    .catch((err) => {
+      console.error("MongoDB Error:", err.message);
+    });
+}
 
-mongoose
-  .connect(process.env.MONGO_URI)
-  .then(() => {
-    console.log("MongoDB Connected");
-  })
-  .catch((err) => {
-    console.error(
-      "MongoDB Error:",
-      err
-    );
-  });
+// API ROUTES
+app.use("/api/evaluations", evaluationRoutes);
+app.use("/api/data", marksRoutes);
+app.use("/api/auth", authRoutes);
+app.use("/api/ppt", pptRoutes);
+app.use("/api/ai", aiRoutes);
+app.use("/api/study", studyRoutes);
 
-/**
- * =========================================================
- * API ROUTES
- * =========================================================
- */
-
-app.use(
-  "/api/evaluations",
-  evaluationRoutes
-);
-
-app.use(
-  "/api/data",
-  marksRoutes
-);
-
-app.use(
-  "/api/auth",
-  authRoutes
-);
-
-app.use(
-  "/api/ppt",
-  pptRoutes
-);
-
-app.use(
-  "/api/ai",
-  aiRoutes
-);
-
-/**
- * =========================================================
- * HEALTH CHECK
- * =========================================================
- */
-
+// HEALTH CHECK
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     status: "ok",
     message: "AI-EvaluAIte backend is running",
+    database:
+      mongoose.connection.readyState === 1
+        ? "connected"
+        : "disconnected",
+    openRouter: {
+      configured: Boolean(process.env.OPENROUTER_API_KEY),
+      textModel: getTextModel(),
+      visionModel: getVisionModel(),
+      visionModelExplicitlyConfigured: Boolean(
+        process.env.OPENROUTER_VISION_MODEL
+      ),
+    },
   });
 });
 
-/**
- * =========================================================
- * ROOT ROUTE
- * =========================================================
- */
-
+// ROOT ROUTE
 app.get("/", (req, res) => {
   res.status(200).json({
     message: "AI-EvaluAIte backend is running",
   });
 });
 
-/**
- * =========================================================
- * 404 ROUTE
- * =========================================================
- */
-
+// 404 ROUTE
 app.use((req, res) => {
   res.status(404).json({
     message: "Route not found",
   });
 });
 
-/**
- * =========================================================
- * LOCAL SERVER
- * =========================================================
- */
+// GLOBAL ERROR HANDLER
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
 
+  console.error("Unhandled API error:", error.message);
+
+  const status =
+    error.status ||
+    error.statusCode ||
+    (error instanceof SyntaxError ? 400 : 500);
+
+  return res.status(status).json({
+    message:
+      status >= 500
+        ? "An unexpected server error occurred."
+        : error.message || "The request could not be completed.",
+  });
+});
+
+// LOCAL SERVER
 const PORT = process.env.PORT || 5000;
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(
-      `Server running at http://localhost:${PORT}`
-    );
+    console.log(`Server running at http://localhost:${PORT}`);
   });
 }
 
-/**
- * =========================================================
- * VERCEL EXPORT
- * =========================================================
- */
-
+// VERCEL EXPORT
 module.exports = app;
 
-/**
- * =========================================================
- * ERROR HANDLERS
- * =========================================================
- */
+// PROCESS ERROR HANDLERS
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Rejection:", reason);
+});
 
-process.on(
-  "unhandledRejection",
-  (reason, promise) => {
-    console.error(
-      "Unhandled Rejection:",
-      reason
-    );
-  }
-);
-
-process.on(
-  "uncaughtException",
-  (err) => {
-    console.error(
-      "Uncaught Exception:",
-      err
-    );
-  }
-);
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught Exception:", err);
+});

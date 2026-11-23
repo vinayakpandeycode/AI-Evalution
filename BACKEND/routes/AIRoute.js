@@ -1,89 +1,44 @@
 const express = require("express");
+const requireAuth = require("../middleware/requireAuth");
+const { requestChat, getTextModel } = require("../utils/openRouterClient");
 
 const router = express.Router();
 
-router.post("/generate-answer", async (req, res) => {
+router.post("/generate-answer", requireAuth, async (req, res) => {
   try {
-    const { question } = req.body;
+    const question = req.body?.question;
 
-    if (!question || !question.trim()) {
+    if (
+      typeof question !== "string" ||
+      !question.trim() ||
+      question.trim().length > 12000
+    ) {
       return res.status(400).json({
-        error: "Question is required",
+        error: "Enter a question of 12,000 characters or fewer.",
       });
     }
 
-    if (!process.env.OPENROUTER_API_KEY) {
-      return res.status(500).json({
-        error: "OPENROUTER_API_KEY is not configured",
-      });
-    }
-
-    const model = process.env.OPENROUTER_MODEL || "openrouter/free";
-
-    console.log("🤖 OpenRouter request:", {
-      model,
-      question,
-    });
-
-    const response = await fetch(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          "Content-Type": "application/json",
+    const text = await requestChat({
+      model: getTextModel(),
+      temperature: 0.4,
+      maxTokens: 2000,
+      messages: [
+        {
+          role: "system",
+          content:
+            "Answer the academic question clearly and accurately. State uncertainty rather than inventing unsupported facts.",
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: "system",
-              content:
-                "You are an academic answer assistant. Provide a clear, accurate, well-structured answer suitable for a student's reference answer. Do not mention that you are an AI.",
-            },
-            {
-              role: "user",
-              content: question.trim(),
-            },
-          ],
-          temperature: 0.4,
-        }),
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      console.error("❌ OpenRouter API error:", data);
-
-      return res.status(response.status).json({
-        error:
-          data?.error?.message ||
-          "OpenRouter request failed",
-      });
-    }
-
-    const text = data?.choices?.[0]?.message?.content?.trim();
-
-    if (!text) {
-      console.error("❌ Empty OpenRouter response:", data);
-
-      return res.status(502).json({
-        error: "OpenRouter returned an empty response",
-      });
-    }
-
-    console.log("✅ OpenRouter answer generated");
+        { role: "user", content: question.trim() },
+      ],
+    });
 
     return res.json({
       text,
     });
   } catch (error) {
-    console.error("❌ Generate answer error:", error);
-
-    return res.status(500).json({
-      error: "Failed to generate answer",
-      details: error.message,
+    console.error("Generate-answer request failed:", error.message);
+    return res.status(error.status || 502).json({
+      error: error.message || "Failed to generate answer.",
     });
   }
 });

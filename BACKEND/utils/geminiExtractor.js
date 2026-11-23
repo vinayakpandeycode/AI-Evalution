@@ -5,6 +5,31 @@ require("dotenv").config();
 require("pdf-parse/worker");
 
 const { PDFParse } = require("pdf-parse");
+const { extractImageText: extractVisionText } = require("./openRouterVision");
+const { OpenRouterError } = require("./openRouterClient");
+
+class DocumentExtractionError extends Error {
+  constructor(message, diagnostics = {}) {
+    super(message);
+    this.name = "DocumentExtractionError";
+    this.code = "DOCUMENT_EXTRACTION_FAILED";
+    this.pageCount = diagnostics.pageCount ?? null;
+    this.extractedCharacterCount = diagnostics.extractedCharacterCount ?? 0;
+  }
+}
+
+function classifyOcrError(error, documentType) {
+  if (error instanceof OpenRouterError && error.code === "empty_response") {
+    return new DocumentExtractionError(
+      `OCR returned no text for the ${documentType}.`,
+      {
+        pageCount: error.documentPageCount,
+        extractedCharacterCount: error.extractedCharacterCount,
+      }
+    );
+  }
+  return error;
+}
 
 /**
  * =========================================================
@@ -15,6 +40,8 @@ const { PDFParse } = require("pdf-parse");
  */
 async function extractPdfText(buffer) {
   let parser = null;
+  let pageCount = 0;
+  let extractedCharacterCount = 0;
 
   try {
     if (!buffer || !Buffer.isBuffer(buffer)) {
@@ -29,33 +56,131 @@ async function extractPdfText(buffer) {
 
     const result = await parser.getText();
 
-    const text = result?.text || "";
+    const textPages = result?.pages || [];
+    pageCount = Number(result?.total) || textPages.length;
+    const pagesNeedingVision = textPages.filter(
+      (page) =>
+        String(page.text || "")
+          .replace(/\s/g, "")
+          .length < 8
+    );
 
     console.log(
-      `📄 PDF text extracted: ${text.length} characters`
+      `PDF pages: ${textPages.length || result?.total || 0}`
     );
 
-    if (!text.trim()) {
-      console.warn(
-        "⚠️ PDF contains no extractable text."
-      );
+    let renderedPages = new Map();
+    if (pagesNeedingVision.length || !textPages.length) {
+      const pageNumbers = pagesNeedingVision.length
+        ? pagesNeedingVision.map((page) => page.num)
+        : undefined;
+      const ocrPageCount = pageNumbers?.length || pageCount || 1;
 
-      console.warn(
-        "⚠️ The PDF may be scanned/image-only."
-      );
+      if (ocrPageCount > 30) {
+        throw new Error(
+          "Scanned PDFs are limited to 30 pages per upload; split the document and upload all parts."
+        );
+      }
+
+      console.warn("Rendering scanned PDF pages for vision OCR.");
+      const screenshots = await parser.getScreenshot({
+        scale: 1.25,
+        ...(pageNumbers ? { partial: pageNumbers } : { first: 30 }),
+      });
+
+      if (!screenshots.pages?.length) {
+        throw new Error("No pages could be rendered from the scanned PDF");
+      }
+
+      for (const page of screenshots.pages) {
+        const pageNumber = Number(page.pageNumber);
+        const pageText = await extractVisionText(
+          Buffer.from(page.data),
+          "image/png"
+        );
+        renderedPages.set(pageNumber, pageText);
+        extractedCharacterCount += pageText.trim().length;
+      }
+
+      if (renderedPages.size !== ocrPageCount) {
+        throw new Error(
+          "Not all scanned PDF pages could be rendered for OCR"
+        );
+      }
+      if ([...renderedPages.values()].some((pageText) => !pageText.trim())) {
+        throw new DocumentExtractionError(
+          "OCR returned no text from one or more scanned PDF pages.",
+          { pageCount, extractedCharacterCount }
+        );
+      }
     }
 
-    return text;
-  } catch (error) {
-    console.error(
-      "❌ PDF extraction error:",
-      error.message || error
-    );
+    if (textPages.length) {
+      const extracted = textPages
+        .map((page) => {
+          const pageNumber = Number(page.num);
+          const content =
+            renderedPages.get(pageNumber) || String(page.text || "").trim();
+          return `[Page ${pageNumber}]\n${content}`;
+        })
+        .join("\n\n");
+      extractedCharacterCount = extracted
+        .replace(/\[Page \d+\]/g, "")
+        .trim().length;
+      const hasReadableText =
+        textPages.some((page) => String(page.text || "").trim()) ||
+        [...renderedPages.values()].some((pageText) => pageText.trim());
+      if (!hasReadableText) {
+        throw new Error("No readable text could be extracted from the PDF pages");
+      }
+      return extracted;
+    }
 
-    throw new Error(
+    if (renderedPages.size) {
+      return [...renderedPages.entries()]
+        .sort(([left], [right]) => left - right)
+        .map(([pageNumber, content]) => `[Page ${pageNumber}]\n${content}`)
+        .join("\n\n");
+    }
+
+    const extractedText = String(result?.text || "").trim();
+    if (!extractedText) {
+      throw new Error("No readable text could be extracted from the PDF");
+    }
+    extractedCharacterCount = extractedText.length;
+    return extractedText;
+  } catch (error) {
+    if (error instanceof OpenRouterError) {
+      error.documentPageCount = pageCount || null;
+      error.extractedCharacterCount = extractedCharacterCount;
+      console.error("PDF extraction provider failure:", {
+        pageCount: error.documentPageCount,
+        extractedCharacterCount,
+        code: error.code,
+      });
+      throw error;
+    }
+
+    if (error instanceof DocumentExtractionError) {
+      console.info("PDF extraction diagnostics:", {
+        pageCount: error.pageCount ?? pageCount,
+        extractedCharacterCount:
+          error.extractedCharacterCount ?? extractedCharacterCount,
+        status: "empty",
+      });
+      throw error;
+    }
+
+    console.error("PDF extraction failed:", {
+      pageCount,
+      extractedCharacterCount,
+      error: error.message || "Unknown PDF error",
+    });
+    throw new DocumentExtractionError(
       `Failed to extract text from PDF: ${
         error.message || "Unknown PDF error"
-      }`
+      }`,
+      { pageCount, extractedCharacterCount }
     );
   } finally {
     /**
@@ -438,7 +563,7 @@ async function extractDocumentText(
   if (
     mimeType === "image/jpeg"
   ) {
-    return await extractImageText(
+    return await extractVisionText(
       buffer,
       "image/jpeg"
     );
@@ -452,7 +577,7 @@ async function extractDocumentText(
   if (
     mimeType === "image/jpg"
   ) {
-    return await extractImageText(
+    return await extractVisionText(
       buffer,
       "image/jpeg"
     );
@@ -466,7 +591,7 @@ async function extractDocumentText(
   if (
     mimeType === "image/png"
   ) {
-    return await extractImageText(
+    return await extractVisionText(
       buffer,
       "image/png"
     );
@@ -491,5 +616,7 @@ async function extractDocumentText(
 module.exports = {
   extractDocumentText,
   extractPdfText,
-  extractImageText,
+  extractImageText: extractVisionText,
+  DocumentExtractionError,
+  classifyOcrError,
 };

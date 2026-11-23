@@ -2,10 +2,11 @@ const express = require("express");
 const { generateSlides, generatePPT } = require("../utils/PptGemini");
 const path = require("path");
 const fs = require("fs");
+const requireAuth = require("../middleware/requireAuth");
 
 const router = express.Router();
 
-router.post("/", async (req, res) => {
+router.post("/", requireAuth, async (req, res) => {
   let filePath = null;
 
   try {
@@ -16,8 +17,6 @@ router.post("/", async (req, res) => {
         error: "Topic is required",
       });
     }
-
-    console.log("📚 PPT request received:", topic);
 
     // Generate AI slide content
     const slides = await generateSlides(topic.trim());
