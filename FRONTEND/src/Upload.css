@@ -33,6 +33,11 @@
     background: rgba(255, 255, 255, 0.7);
     border-color: rgba(0, 0, 0, 0.2);
   }
+
+  .dropzone-active {
+    border-color: #a9480b;
+    background: #fff7ed;
+  }
   
   .upload-box {
     display: flex;
@@ -101,6 +106,26 @@
     gap: 10px;
     transition: back-ground 0.3s ease-in-out, transform 0.2s ease-in-out;
     border: 1px solid rgba(0, 0, 0, 0.05);
+  }
+
+  .file-list li span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .file-list li button {
+    flex: 0 0 auto;
+    border: 0;
+    color: #9c2c20;
+    background: transparent;
+    cursor: pointer;
+    font-weight: 700;
+  }
+
+  .upload-errors {
+    padding-left: 20px;
+    color: #991b1b;
+    text-align: left;
   }
   
   .file-list li:hover {

@@ -1,0 +1,17 @@
+# Examination evaluation workflow
+
+The staged workflow keeps the question paper and student answer sheet separate:
+
+1. `POST /api/evaluations/question-paper` (authenticated multipart form; repeat the `questionPaper` field for multiple files, plus `maximumMarks` and optional `difficulty`) extracts questions and printed marks. Printed marks are retained, OR alternatives with the same `choiceGroupId` count once, and separately numbered subparts remain independent unless the printed instructions explicitly bundle required parts with an `attemptGroupId`. Ambiguous structure is surfaced in `examDetails.reviewNotes` for teacher review. If marks are incomplete or inconsistent, a valid AI proposal may be reviewed; it cannot change detected printed marks.
+2. `POST /api/evaluations/:id/marking-scheme/confirm` (authenticated JSON; `questions: [{ questionNumber, maxMarks }]`) confirms allocations that add up to the configured maximum.
+3. `POST /api/evaluations/:id/answer-sheet` (authenticated multipart form; repeat the `answerCopy` field for multiple files) is available only after scheme confirmation. It stores the original, extracts answer segments, and proposes question matches.
+4. `PATCH /api/evaluations/:id/review` saves teacher corrections to extracted questions, answers, matches, and any non-empty answer-key drafts. Empty answers are not stored as valid reference answers.
+5. `POST /api/evaluations/:id/answer-key/suggest` generates question-specific model answers and rubrics using the question type, marks, subject, and extracted paper context. It preserves existing answers; optionally send `questionNumbers: ["Q3"]` to retry or replace only selected questions. Per-question failures are returned in `failedQuestions`. The Confirm & Evaluate flow invokes this route automatically for missing answers. Validated AI keys are accepted for evaluation; teacher-provided keys require explicit approval.
+6. `POST /api/evaluations/:id/evaluate` (authenticated JSON; `{ "reviewConfirmed": true, "unansweredConfirmed": ["Q3"] }`) requires a confirmed marking scheme, a saved answer sheet, correctly resolved answer matches, and a complete non-empty AI-generated or teacher-approved reference answer key. A question may be treated as unanswered only when explicitly confirmed; low-confidence OCR must be verified against the original. Duplicate requests do not start a second evaluation, and completed results are persisted in MongoDB.
+7. `GET /api/evaluations/:id` retrieves owned results. `PATCH /api/evaluations/:id/teacher-review` stores separate teacher marks; `GET /api/evaluations/:id/report.pdf` downloads the report.
+
+The existing `POST /api/evaluations` endpoint remains available for legacy clients. Evaluation documents use the existing MongoDB/GridFS storage, with additive workflow fields and no migration required.
+
+## Deployment
+
+Configure the backend variables in `.env` using [.env.example](./.env.example): `MONGO_URI`, `JWT_SECRET`, `OPENROUTER_API_KEY`, the OpenRouter text/vision model settings, and `OPENROUTER_MAX_TOKENS`. Set that token limit within the selected model's advertised output limit; long model-answer and grading calls are automatically split into smaller batches if the provider truncates a response. Set `CLIENT_URL` (or `FRONTEND_URL`) to the deployed frontend origin and configure `VITE_BACKEND_URL` for the frontend build. Ensure the deployment accepts multipart uploads up to 20 MB combined per request and that MongoDB GridFS is available. No additional packages or database services are required.

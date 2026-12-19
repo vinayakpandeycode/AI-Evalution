@@ -1,7 +1,7 @@
 import { FiX } from "react-icons/fi";
 import "./Sidebar.css";
 
-const Sidebar = ({ questions, selectedQuestion, setSelectedQuestion, isSidebarOpen, toggleSidebar, totalScore, maxScore }) => {
+const Sidebar = ({ questions, selectedQuestion, setSelectedQuestion, isSidebarOpen, toggleSidebar }) => {
   return (
     <div className={`sidebar ${isSidebarOpen ? "show" : ""}`}>
       <button className="close-btn" onClick={toggleSidebar}>

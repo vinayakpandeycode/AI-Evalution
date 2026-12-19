@@ -4,10 +4,9 @@ import { FaEnvelope, FaLock, FaGoogle } from "react-icons/fa";
 
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import { API_BASE_URL } from "./api";
+import { getUsableStoredToken } from "./api";
 import "./Login.css";
-
-const API_BASE_URL =
-  import.meta.env.VITE_BACKEND_URL || "https://ai-evaluaite.onrender.com";
 
 const Login = () => {
   const [formData, setFormData] = useState({
@@ -19,7 +18,7 @@ const Login = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
+    const token = getUsableStoredToken();
 
     if (token) {
       navigate("/");
@@ -55,17 +54,22 @@ const Login = () => {
 
       const data = await response.json();
 
-      console.log("Login Response:", data);
-
-      if (response.ok) {
+      if (response.ok && data.token) {
         localStorage.setItem("token", data.token);
         navigate("/");
       } else {
-        setError(data.msg || "Invalid credentials");
+        if (response.status === 401) {
+          localStorage.removeItem("token");
+        }
+        setError(data.msg || "Login failed");
       }
     } catch (error) {
       console.error("Login Error:", error);
-      setError("Something went wrong");
+      setError(
+        error instanceof TypeError
+          ? `Could not connect to the server at ${API_BASE_URL}. Please try again later.`
+          : "Something went wrong"
+      );
     }
   };
 

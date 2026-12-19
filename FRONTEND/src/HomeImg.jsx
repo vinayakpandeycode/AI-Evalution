@@ -3,14 +3,14 @@ import "./HomeImg.css";
 import image1 from "./assets/hom.png"; 
 import image2 from "./assets/hom1.png";
 
+const IMAGES = [image1, image2];
 
 const HomeImg = () => {
   const [currentImage, setCurrentImage] = useState(0);
-  const images = [image1, image2];
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setCurrentImage((prev) => (prev + 1) % images.length);
+      setCurrentImage((prev) => (prev + 1) % IMAGES.length);
     }, 3000);
     
     return () => clearInterval(interval);
@@ -18,7 +18,7 @@ const HomeImg = () => {
 
   return (
     <div className="slider">
-      {images.map((img, index) => (
+      {IMAGES.map((img, index) => (
         <img 
           key={index} 
           src={img} 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   HashRouter as Router,  // ⬅️ Use HashRouter instead of BrowserRouter
   Routes,
@@ -16,17 +16,31 @@ import DetailAnalysis from "./DetailedAnalysis";
 import Board from "./Board";
 import Features from "./Features";
 import TopicPPTGenerator from "./TopicPPTGenerator";
+import Dashboard from "./Dashboard";
+import Learning from "./Learning";
+import { getUsableStoredToken } from "./api";
 
 function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthenticated] = useState(() => {
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get("token");
 
-  useEffect(() => {
-    const token = localStorage.getItem("token");
-    setIsAuthenticated(!!token);
-  }, []);
+    if (token) {
+      localStorage.setItem("token", token);
+      url.searchParams.delete("token");
+      window.history.replaceState(null, "", url.toString());
+      return true;
+    }
+
+    return Boolean(getUsableStoredToken());
+  });
 
   const ProtectedRoute = ({ children }) => {
-    return isAuthenticated ? children : <Navigate to="/signup" replace />;
+    return isAuthenticated || getUsableStoredToken() ? (
+      children
+    ) : (
+      <Navigate to="/signup" replace />
+    );
   };
 
   return (
@@ -52,6 +66,30 @@ function App() {
           element={
             <ProtectedRoute>
               <Form />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/forms/:evaluationId"
+          element={
+            <ProtectedRoute>
+              <Form />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/learning"
+          element={
+            <ProtectedRoute>
+              <Learning />
             </ProtectedRoute>
           }
         />

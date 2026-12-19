@@ -1,9 +1,8 @@
 import React, { useState } from "react";
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import { API_BASE_URL, getAuthHeaders } from "./api";
 import "./TopicPPTGenerator.css";
-
-const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
 
 const TopicPPTGenerator = () => {
   const [topic, setTopic] = useState("");
@@ -23,27 +22,28 @@ const TopicPPTGenerator = () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...getAuthHeaders(),
         },
+        credentials: "include",
         body: JSON.stringify({ topic }),
       });
 
       if (!response.ok) {
-        throw new Error("Failed to generate PPT");
+        const errorBody = await response.json().catch(() => ({}));
+        throw new Error(errorBody.error || "Failed to generate PPT.");
       }
 
-      
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Generated_PPT_${topic}.pptx`;
+      a.download = `Generated_PPT_${topic.replace(/[^a-z0-9_-]/gi, "_")}.pptx`;
       document.body.appendChild(a);
       a.click();
-      window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      console.error("Error generating PPT:", error);
-      alert("Failed to generate PPT. Please try again.");
+      alert(error.message || "Failed to generate PPT. Please try again.");
     } finally {
       setLoading(false);
     }

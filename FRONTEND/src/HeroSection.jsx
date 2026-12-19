@@ -1,5 +1,4 @@
-import { useState, useEffect } from "react";
-import { motion } from "framer-motion";
+import { motion as Motion } from "framer-motion";
 import "./HeroSection.css";
 import HomeImg from "./HomeImg";
 import Navbar from "./Navbar";
@@ -12,16 +11,16 @@ function HeroSection() {
     <div className="app">
       <Navbar />
       <main className="hero">
-        <motion.div
+        <Motion.div
           className="promo-badge"
           initial={{ y: -20 }}
           animate={{ y: 0 }}
           transition={{ duration: 0.6, ease: "easeOut", delay: 0.3 }}
         >
           ⭐ Revolutionizing Student Assessment with AI 🚀
-        </motion.div>
+        </Motion.div>
 
-        <motion.h1
+        <Motion.h1
           animate={{
             x: [-5, 5, -5], 
           }}
@@ -33,9 +32,9 @@ function HeroSection() {
           }}
         >
           AI Automated <span className="highlight">Evaluation</span>
-        </motion.h1>
+        </Motion.h1>
 
-        <motion.p
+        <Motion.p
           className="text"
           initial={{ y: 20 }}
           animate={{ y: 0 }}
@@ -44,19 +43,19 @@ function HeroSection() {
           Instant, Accurate, and Fair Evaluation of Answer Sheets Using AI-Powered Technology.
           <br />
           <br />
-          <motion.span
+          <Motion.span
             className="text2"
             initial={{ scale: 0.9 }}
             animate={{ scale: 1 }}
             transition={{ duration: 0.7, ease: "easeOut", delay: 0.5 }}
           >
             Upload, Analyze, and Get Smart Grading Insights in Seconds!
-          </motion.span>
-        </motion.p>
+          </Motion.span>
+        </Motion.p>
 
         <HomeImg />
 
-        <motion.button
+        <Motion.button
           className="cta"
           onClick={() => navigate("/forms")}
           initial={{ scale: 0.8 }}
@@ -72,7 +71,7 @@ function HeroSection() {
           whileTap={{ scale: 0.95 }}
         >
           Let’s dive in!
-        </motion.button>
+        </Motion.button>
       </main>
     </div>
   );

@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
+import { API_BASE_URL } from "./api";
+import { getUsableStoredToken } from "./api";
 import "./Navbar.css";
-import Board from "./Board";
-
 
 function Navbar() {
   const [isScrolled, setIsScrolled] = useState(false);
@@ -27,16 +27,25 @@ function Navbar() {
       window.history.replaceState(null, "", window.location.pathname); 
       setIsLoggedIn(true);
     } else {
-      const token = localStorage.getItem("token");
+      const token = getUsableStoredToken();
       setIsLoggedIn(!!token);
     }
   }, []);
 
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    setIsLoggedIn(false);
-    navigate("/login");
+  const handleLogout = async () => {
+    try {
+      await fetch(`${API_BASE_URL}/api/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch (error) {
+      console.error("Could not clear the server auth cookie:", error);
+    } finally {
+      localStorage.removeItem("token");
+      setIsLoggedIn(false);
+      navigate("/login");
+    }
   };
 
   return (
@@ -51,7 +60,8 @@ function Navbar() {
         </button>
 
         <ul className={`nav-links ${menuOpen ? "open" : ""}`}>
-          <li><a href="/">Dashboard</a></li>
+          <li><Link to="/dashboard">Dashboard</Link></li>
+          <li><Link to="/learning">Learning</Link></li>
           <li><Link to="/forms">Forms</Link></li>
           <li><Link to="/Board">White Board</Link></li>
           <li><Link to="/TopicPPTGenerator">Generate PPT<span className="new-badge">New</span></Link></li>
@@ -66,7 +76,8 @@ function Navbar() {
         {menuOpen && (
           <div className="mobile-menu">
             <ul>
-              <li><a href="/">Dashboard</a></li>
+              <li><Link to="/dashboard">Dashboard</Link></li>
+              <li><Link to="/learning">Learning</Link></li>
               <li><Link to="/forms">Forms</Link></li>
               <li><Link to="/Board">White Board</Link></li>
               <li><Link to="/TopicPPTGenerator">Generate PPT<span className="new-badge">New</span></Link></li>

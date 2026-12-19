@@ -5,6 +5,7 @@ import {
   Draggable,
 } from "@hello-pangea/dnd";
 import { FaPlus, FaTimes, FaMagic } from "react-icons/fa";
+import { API_BASE_URL, getAuthHeaders } from "./api";
 import "./QnASection.css";
 
 const QnASection = ({ onReferenceChange }) => {
@@ -13,9 +14,6 @@ const QnASection = ({ onReferenceChange }) => {
   ]);
 
   const [loadingStates, setLoadingStates] = useState({});
-
-  const API_BASE_URL =
-    import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
 
   const addQuestion = () => {
     const newQuestions = [
@@ -79,22 +77,13 @@ const QnASection = ({ onReferenceChange }) => {
     }));
 
     try {
-      console.log(
-        "🤖 Generating answer for:",
-        questionText
-      );
-
-      console.log(
-        "🔗 Backend:",
-        API_BASE_URL
-      );
-
       const response = await fetch(
         `${API_BASE_URL}/api/ai/generate-answer`,
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            ...getAuthHeaders(),
           },
           credentials: "include",
           body: JSON.stringify({
@@ -104,8 +93,6 @@ const QnASection = ({ onReferenceChange }) => {
       );
 
       const data = await response.json();
-
-      console.log("🤖 AI Response:", data);
 
       if (!response.ok) {
         throw new Error(
@@ -134,11 +121,6 @@ const QnASection = ({ onReferenceChange }) => {
 
       updateReferenceAnswers(newQuestions);
     } catch (error) {
-      console.error(
-        "❌ AI Answer Error:",
-        error
-      );
-
       alert(
         error.message ||
           "Failed to generate answer. Please try again."

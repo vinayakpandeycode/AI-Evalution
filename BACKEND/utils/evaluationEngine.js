@@ -8,12 +8,33 @@ const {
   AnswerKeyValidationError,
   hasCompleteReferenceAnswers,
 } = require("./answerKey");
+const {
+  calculateAttemptableTotals,
+  calculateMaximumMarks,
+  normalizeQuestionChoiceGroups,
+  reconcileChoiceGroupsWithAttemptRules,
+  removeRedundantAlternativeAttemptRules,
+} = require("./examWorkflow");
 
 class EvaluationInputError extends Error {
   constructor(message) {
     super(message);
     this.name = "EvaluationInputError";
   }
+}
+
+function getStructuredOutputMaxTokens() {
+  const configured = process.env.OPENROUTER_MAX_TOKENS?.trim();
+  if (!configured) return 12000;
+  const maxTokens = Number(configured);
+  if (!Number.isInteger(maxTokens) || maxTokens < 1000 || maxTokens > 64000) {
+    throw new OpenRouterError(
+      "OPENROUTER_MAX_TOKENS must be an integer between 1000 and 64000.",
+      500,
+      "invalid_configuration"
+    );
+  }
+  return maxTokens;
 }
 
 async function requestJson(systemPrompt, userPrompt, options = {}) {
@@ -24,9 +45,46 @@ async function requestJson(systemPrompt, userPrompt, options = {}) {
       { role: "user", content: userPrompt },
     ],
     temperature: options.temperature ?? 0.1,
-    maxTokens: options.maxTokens ?? 7000,
+    maxTokens: options.maxTokens ?? getStructuredOutputMaxTokens(),
     timeoutMs: options.timeoutMs ?? 90000,
   });
+}
+
+async function requestInChunks(items, batchSize, requestBatch) {
+  const requestWithSplitFallback = async (batch, retryInvalidResponse = true) => {
+    try {
+      return await requestBatch(batch);
+    } catch (error) {
+      if (!(error instanceof OpenRouterError)) {
+        throw error;
+      }
+      if (
+        ["truncated_response", "invalid_answer_key"].includes(error.code) &&
+        batch.length >= 2
+      ) {
+        const midpoint = Math.ceil(batch.length / 2);
+        const firstHalf = await requestWithSplitFallback(batch.slice(0, midpoint));
+        const secondHalf = await requestWithSplitFallback(batch.slice(midpoint));
+        return [...firstHalf, ...secondHalf];
+      }
+      if (
+        error.code === "invalid_answer_key" &&
+        batch.length === 1 &&
+        retryInvalidResponse
+      ) {
+        return requestWithSplitFallback(batch, false);
+      }
+      throw error;
+    }
+  };
+
+  const results = [];
+  for (let index = 0; index < items.length; index += batchSize) {
+    results.push(
+      ...(await requestWithSplitFallback(items.slice(index, index + batchSize)))
+    );
+  }
+  return results;
 }
 
 const questionTypes = [
@@ -42,19 +100,88 @@ const questionTypes = [
 
 async function extractQuestionPaper(questionPaperText) {
   const result = await requestJson(
-    "Extract exam details and questions faithfully. Never invent marks or question content. Return only JSON.",
-    `Extract exam name, subject, class/grade, semester, exam type, duration, total marks, instructions, and every question/sub-question. Preserve question numbering, diagrams' visible labels, code, mathematical notation, and answer choices. Use empty strings, null, or [] for fields not explicitly present.
-Return JSON: {"examDetails":{"examName":"","subject":"","classLevel":"","semester":"","examType":"","durationMinutes":null,"totalMarks":null,"instructions":[]},"questions":[{"questionNumber":"1(a)","question":"...","questionType":null,"mcqMode":null,"options":[],"maxMarks":null,"extractionConfidence":0.0,"section":"","markingNotes":[]}]}.
-questionType must be one of ${questionTypes.join(", ")} or JSON null. Use mcq only when choices are printed; distinguish very_short_answer, short_answer, long_answer, numerical, programming, descriptive, and diagram_based from the requested task. Use null if unclear. Set mcqMode to single or multiple only when clear; otherwise null. Extract options as {"label":"A","text":"..."} and preserve them in the question text too. Only set marks when explicitly printed. Set extractionConfidence between 0 and 1 based on legibility and confidence in the full transcription and classification. Do not solve questions or infer missing marks.
-Question paper text:
+    "Extract exam details and questions faithfully from English, Hindi, or mixed-language papers. Never invent marks, questions, sections, or attempt rules. Return only JSON.",
+    `Extract the examination paper accurately.
+
+
+QUESTION PAPER STRUCTURE RULES:
+1. Read the full paper, including headings, directions, mark labels, and separators. Papers may be in English, Hindi, or both. Preserve question text and labels in the original language.
+2. Preserve every visible section name and question number exactly, including labels such as Q1, 1, 1(a), 1(b), 1(i), and 1(ii). Do not renumber or fabricate omitted questions or sections.
+3. Extract each separately numbered prompt as one question record. Keep a parent question's subparts distinct records; do not merge their text or mistake subparts for OR alternatives.
+4. Assign the same non-empty choiceGroupId only to prompts that are mutually exclusive alternatives, as indicated by OR, OR alternatively, either/or, अथवा, या, or equivalent wording in the paper. Do not infer alternatives from numbering alone.
+5. Give each separate OR group a distinct choiceGroupId. When a numbered parent has multiple subparts and the instruction says to attempt only one part, group only those alternative subparts under that parent.
+6. Use attemptGroupId only when printed instructions explicitly make multiple compulsory subparts one selectable parent question (for example, all parts of an attempted parent must be answered). Give those required parts the same attemptGroupId. Leave attemptGroupId empty for independently attemptable prompts. Do not use choiceGroupId for compulsory parts.
+7. Do not create a section-level attemptRule for a per-question direction such as "attempt any one part" / "किसी एक भाग". This means choosing one alternative within each affected parent question.
+8. For a section-level direction such as "attempt any 3 of the following" / "किन्हीं 3 प्रश्नों के उत्तर दीजिए", set attemptAny to 3 and totalQuestions to the number of independently selectable groups in that section. Count each separately numbered subpart independently unless printed instructions explicitly require a parent and its subparts to be attempted together. Count an OR group once, not once per alternative.
+9. Recognize compulsory directions ("all questions compulsory", "सभी प्रश्न अनिवार्य") and do not create an attemptRule for them.
+10. Create attemptRules only when an explicit instruction selects a subset of questions. Do not infer an instruction from the paper's maximum marks.
+11. Preserve printed marks for every separately extracted question and alternative exactly when legible. Put them in both printedMarks and maxMarks. Use null for both when marks are not explicitly visible; never estimate or redistribute marks.
+12. Questions that are not alternatives must have choiceGroupId as an empty string. Questions that are not explicitly bundled compulsory parts must have attemptGroupId as an empty string.
+13. If grouping, numbering, or marks are genuinely unclear, preserve the visible text and leave the uncertain field empty/null rather than guessing. Add a concise explanation naming the affected question(s) to examDetails.reviewNotes so a teacher can resolve it.
+
+Example for a section selecting three of five independent groups:
+   {"section":"Section B","attemptAny":3,"totalQuestions":5}
+
+Return JSON in this structure:
+{
+  "examDetails": {
+    "examName": "",
+    "subject": "",
+    "classLevel": "",
+    "semester": "",
+    "examType": "",
+    "durationMinutes": null,
+    "totalMarks": null,
+    "instructions": [],
+    "reviewNotes": [],
+    "attemptRules": [
+      {
+        "section": "Section B",
+        "attemptAny": 3,
+        "totalQuestions": 5
+      }
+    ]
+  },
+  "questions": [
+    {
+      "questionNumber": "1(a)",
+      "question": "...",
+      "questionType": null,
+      "mcqMode": null,
+      "options": [],
+      "maxMarks": null,
+      "printedMarks": null,
+      "extractionConfidence": 0.0,
+      "section": "Section A",
+      "choiceGroupId": "",
+      "attemptGroupId": "",
+      "markingNotes": []
+    }
+  ]
+}
+
+questionType must be one of ${questionTypes.join(", ")} or null.
+Use mcq only when choices are printed.
+Set mcqMode to single or multiple only when clear.
+Extract options as {"label":"A","text":"..."}.
+Preserve options in the question text too.
+Only set marks when explicitly printed.
+Set extractionConfidence between 0 and 1.
+Do not solve questions or infer missing marks.
+
+Question paper:
 ${questionPaperText.slice(0, 50000)}`
   );
 
   if (!Array.isArray(result?.questions) || !result.questions.length) {
     throw new Error("No structured questions could be extracted");
   }
+
   const examDetails = result.examDetails || {};
+
   if (
+    typeof examDetails !== "object" ||
+    Array.isArray(examDetails) ||
     (examDetails.examName !== undefined &&
       typeof examDetails.examName !== "string") ||
     (examDetails.subject !== undefined &&
@@ -65,13 +192,11 @@ ${questionPaperText.slice(0, 50000)}`
       typeof examDetails.semester !== "string") ||
     (examDetails.examType !== undefined &&
       typeof examDetails.examType !== "string") ||
-    (examDetails.durationMinutes !== null &&
-      examDetails.durationMinutes !== undefined &&
+    (examDetails.durationMinutes != null &&
       (typeof examDetails.durationMinutes !== "number" ||
         !Number.isFinite(examDetails.durationMinutes) ||
         examDetails.durationMinutes <= 0)) ||
-    (examDetails.totalMarks !== null &&
-      examDetails.totalMarks !== undefined &&
+    (examDetails.totalMarks != null &&
       (typeof examDetails.totalMarks !== "number" ||
         !Number.isFinite(examDetails.totalMarks) ||
         examDetails.totalMarks <= 0)) ||
@@ -79,21 +204,92 @@ ${questionPaperText.slice(0, 50000)}`
       (!Array.isArray(examDetails.instructions) ||
         !examDetails.instructions.every(
           (instruction) => typeof instruction === "string"
-        )))
+        ))) ||
+    (examDetails.reviewNotes !== undefined &&
+      (!Array.isArray(examDetails.reviewNotes) ||
+        !examDetails.reviewNotes.every((note) => typeof note === "string")))
   ) {
     throw new Error("Question extraction returned invalid exam details");
   }
+
+  const rawAttemptRules = examDetails.attemptRules ?? [];
+
+  if (!Array.isArray(rawAttemptRules)) {
+    throw new Error("Question extraction returned invalid attempt rules");
+  }
+
+  const attemptRulesBySection = new Map();
+
+  for (const rule of rawAttemptRules) {
+    if (
+      !rule ||
+      typeof rule !== "object" ||
+      Array.isArray(rule) ||
+      typeof rule.section !== "string" ||
+      !rule.section.trim() ||
+      !Number.isInteger(rule.attemptAny) ||
+      !Number.isInteger(rule.totalQuestions) ||
+      rule.attemptAny < 1 ||
+      rule.totalQuestions < 1
+    ) {
+      throw new Error("Question extraction returned an invalid attempt rule");
+    }
+
+    const section = rule.section.trim();
+    const normalizedSection = section
+      .toLowerCase()
+      .replace(/^section\s+/, "");
+    const normalizedRule = {
+      section,
+      attemptAny: rule.attemptAny,
+      totalQuestions: rule.totalQuestions,
+    };
+
+    const existingRule = attemptRulesBySection.get(normalizedSection);
+
+    if (existingRule) {
+      if (existingRule.attemptAny !== normalizedRule.attemptAny) {
+        throw new Error(
+          `Question extraction returned conflicting attempt rules for section ${normalizedRule.section}`
+        );
+      }
+
+      continue;
+    }
+
+    attemptRulesBySection.set(normalizedSection, normalizedRule);
+  }
+
+  const attemptRules = [...attemptRulesBySection.values()];
+
+
   if (
     result.questions.some(
       (question) =>
         !question ||
         typeof question !== "object" ||
         Array.isArray(question) ||
+        typeof question.questionNumber !== "string" ||
+        !question.questionNumber.trim() ||
+        typeof question.question !== "string" ||
+        !question.question.trim() ||
         (question.section !== undefined &&
           typeof question.section !== "string") ||
-        (question.maxMarks !== undefined &&
-          question.maxMarks !== null &&
-          typeof question.maxMarks !== "number") ||
+        (question.choiceGroupId !== undefined &&
+          typeof question.choiceGroupId !== "string") ||
+        (question.attemptGroupId !== undefined &&
+          typeof question.attemptGroupId !== "string") ||
+        [question.maxMarks, question.printedMarks].some(
+          (marks) =>
+            marks !== undefined &&
+            marks !== null &&
+            (typeof marks !== "number" ||
+              !Number.isFinite(marks) ||
+              marks <= 0)
+        ) ||
+        (question.maxMarks != null &&
+          question.printedMarks != null &&
+          Math.abs(question.maxMarks - question.printedMarks) > 0.01) ||
         (question.extractionConfidence !== undefined &&
           (typeof question.extractionConfidence !== "number" ||
             !Number.isFinite(question.extractionConfidence) ||
@@ -112,51 +308,69 @@ ${questionPaperText.slice(0, 50000)}`
                 !option ||
                 typeof option.label !== "string" ||
                 typeof option.text !== "string"
+            ))) ||
+        (question.markingNotes !== undefined &&
+          (!Array.isArray(question.markingNotes) ||
+            !question.markingNotes.every(
+              (note) => typeof note === "string"
             )))
     )
   ) {
     throw new Error("Question extraction returned invalid question data");
   }
 
-  const questions = result.questions.map((question) => ({
-    questionNumber:
-      typeof question.questionNumber === "string"
-        ? question.questionNumber.trim()
-        : "",
-    question:
-      typeof question.question === "string" ? question.question.trim() : "",
-    questionType:
-      questionTypes.includes(question.questionType)
+  let questions = normalizeQuestionChoiceGroups(
+    result.questions.map((question) => ({
+      questionNumber: question.questionNumber.trim(),
+      question: question.question.trim(),
+
+      questionType: questionTypes.includes(question.questionType)
         ? question.questionType
         : null,
-    mcqMode:
-      ["single", "multiple"].includes(question.mcqMode)
+
+      mcqMode: ["single", "multiple"].includes(question.mcqMode)
         ? question.mcqMode
         : null,
-    options: (question.options || [])
-      .map((option) => ({
-        label: option.label.trim(),
-        text: option.text.trim(),
-      }))
-      .filter((option) => option.label && option.text),
-    maxMarks:
-      typeof question.maxMarks === "number" &&
-      Number.isFinite(question.maxMarks)
-        ? question.maxMarks
-        : question.maxMarks == null
-          ? null
-          : NaN,
-    extractionConfidence:
-      Number.isFinite(question.extractionConfidence)
-        ? question.extractionConfidence
-        : 0,
-    section: typeof question.section === "string" ? question.section.trim() : "",
-    markingNotes:
-      Array.isArray(question.markingNotes) &&
-      question.markingNotes.every((note) => typeof note === "string")
-        ? question.markingNotes
-        : [],
-  }));
+
+      options: (question.options || [])
+        .map((option) => ({
+          label: option.label.trim(),
+          text: option.text.trim(),
+        }))
+        .filter((option) => option.label && option.text),
+
+      maxMarks: question.printedMarks ?? question.maxMarks ?? null,
+
+      printedMarks: question.printedMarks ?? question.maxMarks ?? null,
+
+      extractionConfidence:
+        Number.isFinite(question.extractionConfidence)
+          ? question.extractionConfidence
+          : 0,
+
+      section:
+        typeof question.section === "string" ? question.section.trim() : "",
+
+      choiceGroupId: (question.choiceGroupId || "").trim(),
+
+      attemptGroupId: (question.attemptGroupId || "").trim(),
+
+      markingNotes: question.markingNotes || [],
+    }))
+  );
+  const reconciled = reconcileChoiceGroupsWithAttemptRules(
+    questions,
+    attemptRules
+  );
+  questions = reconciled.questions;
+  const reviewNotes = [
+    ...(examDetails.reviewNotes || []),
+    ...reconciled.reviewNotes,
+  ];
+  const validatedAttemptRules = removeRedundantAlternativeAttemptRules(
+    questions,
+    attemptRules
+  );
 
   if (
     questions.some(
@@ -164,7 +378,8 @@ ${questionPaperText.slice(0, 50000)}`
         !question.questionNumber ||
         !question.question ||
         (question.maxMarks !== null &&
-          (!Number.isFinite(question.maxMarks) || question.maxMarks <= 0))
+          (!Number.isFinite(question.maxMarks) ||
+            question.maxMarks <= 0))
     )
   ) {
     throw new Error("Question extraction returned invalid question data");
@@ -180,6 +395,8 @@ ${questionPaperText.slice(0, 50000)}`
       durationMinutes: examDetails.durationMinutes ?? null,
       totalMarks: examDetails.totalMarks ?? null,
       instructions: examDetails.instructions || [],
+      reviewNotes,
+      attemptRules: validatedAttemptRules,
     },
     questions,
   };
@@ -242,33 +459,61 @@ ${answerSheetText.slice(0, 50000)}`
   return mergeContinuedAnswers(answers);
 }
 
-async function suggestReferenceAnswers(questions) {
+async function suggestReferenceAnswers(questions, examContext = {}) {
   if (!Array.isArray(questions) || !questions.length) {
-    throw new Error("Extract questions before requesting an answer-key suggestion.");
+    throw new Error(
+      "Extract questions before requesting an answer-key suggestion."
+    );
   }
 
-  const result = await requestJson(
-    "Act as a subject expert and examiner. Independently solve each supplied question using subject knowledge. Do not use student work or invent question text or marks. If a question is ambiguous or cannot be solved confidently, state the uncertainty. Return only JSON.",
-    `Independently solve the following exam questions. Provide an accurate, detailed model answer and question-specific marking rubric. Use formulas, substitutions, calculations, units, and final result for numerical questions; algorithm, logic, syntax, and expected output for programming; key concepts and depth for theory; and criteria for derivations, equations, tables, or diagrams. For MCQs identify the correct option and briefly explain why. Accept equivalent valid methods.
+  return requestInChunks(
+    questions,
+    questions.length,
+    async (batch) => {
+      const result = await requestJson(
+        "Act as a subject expert and examiner. Independently solve each supplied question using subject knowledge. Do not use student work or invent question text or marks. If a question is ambiguous or cannot be solved confidently, state the uncertainty. Return only JSON.",
+        `Independently solve the following exam questions. Use the supplied subject, class, exam, and instruction context to interpret the question accurately. Provide an accurate, detailed, question-specific model answer and marking rubric; do not reuse generic answers across questions. Use formulas, substitutions, calculations, units, and final result for numerical questions; algorithm, logic, syntax, and expected output for programming; key concepts and depth for theory; and criteria for derivations, equations, tables, or diagrams. For MCQs identify the correct option and briefly explain why. Accept equivalent valid methods.
+
 Return JSON: {"answers":[{"questionNumber":"1(a)","answer":"...","rationale":"","confidence":0.0,"rubric":[{"criterion":"...","availableMarks":1}]}]}.
+
 Return exactly one answer per question in the same order. The answer must be non-empty. For an MCQ, answer must be only the correct option label(s); put the explanation in rationale. For other types, provide a complete model answer and use rationale only for additional examiner notes. Confidence must be numeric 0..1. Rubric criteria must be specific and their availableMarks must sum exactly to the printed maximum marks; if maximum marks are not known, use null for availableMarks. Do not include student answers.
+
+Exam context:
+${JSON.stringify({
+  subject: examContext.subject || "",
+  classLevel: examContext.classLevel || "",
+  examName: examContext.examName || "",
+  examType: examContext.examType || "",
+  instructions: examContext.instructions || [],
+  questionPaperContext: (examContext.questionPaperContext || "").slice(0, 30000),
+})}
+
 Questions:
 ${JSON.stringify(
-  questions.map((question) => ({
-    questionNumber: question.questionNumber,
-    question: question.question,
-    questionType: question.questionType,
-    mcqMode: question.mcqMode,
-    options: question.options || [],
-    maxMarks: question.maxMarks,
-    markingNotes: question.markingNotes || [],
-  }))
-)}`
+          batch.map((question) => ({
+            questionNumber: question.questionNumber,
+            question: question.question,
+            questionType: question.questionType,
+            mcqMode: question.mcqMode,
+            options: question.options || [],
+            maxMarks: question.maxMarks,
+            markingNotes: question.markingNotes || [],
+          }))
+        )}`
+      );
+
+      const normalizedResult =
+        batch.length === 1 &&
+        result &&
+        !Array.isArray(result.answers) &&
+        typeof result.questionNumber === "string"
+          ? { answers: [result] }
+          : result;
+
+      return validateReferenceAnswerResult(normalizedResult, batch);
+    }
   );
-
-  return validateReferenceAnswerResult(result, questions);
 }
-
 function validateReferenceAnswerResult(result, questions) {
   if (
     !result ||
@@ -314,6 +559,31 @@ function validateReferenceAnswerResult(result, questions) {
         502,
         "invalid_answer_key"
       );
+    }
+
+    if (question.questionType === "mcq") {
+      const optionLabels = new Set(
+        (question.options || []).map((option) =>
+          String(option.label || "").trim().toUpperCase()
+        )
+      );
+      const selections = suggested.answer
+        .trim()
+        .toUpperCase()
+        .split(/\s*(?:,|;|\band\b)\s*/i);
+      if (
+        !["single", "multiple"].includes(question.mcqMode) ||
+        optionLabels.size < 2 ||
+        selections.some((selection) => !optionLabels.has(selection)) ||
+        new Set(selections).size !== selections.length ||
+        (question.mcqMode === "single" && selections.length !== 1)
+      ) {
+        throw new OpenRouterError(
+          `OpenRouter returned an invalid MCQ option for question ${question.questionNumber}.`,
+          502,
+          "invalid_answer_key"
+        );
+      }
     }
 
     const rubric = suggested.rubric.map((criterion) => ({
@@ -880,6 +1150,110 @@ function correctnessFromMarks(marksAwarded, maxMarks) {
   return marksAwarded === 0 ? "incorrect" : "partially_correct";
 }
 
+function validateProposedMarkDistribution(
+  result,
+  questions,
+  maximumMarks,
+  attemptRules = []
+) {
+  if (
+    !Array.isArray(questions) ||
+    !Array.isArray(result?.allocations) ||
+    result.allocations.length !== questions.length
+  ) {
+    throw new Error(
+      "AI must return a mark allocation for every extracted question."
+    );
+  }
+  if (!Number.isFinite(maximumMarks) || maximumMarks <= 0) {
+    throw new Error("Maximum marks must be a positive finite number.");
+  }
+
+  const allocations = result.allocations.map((allocation, index) => {
+    if (
+      !allocation ||
+      typeof allocation.questionNumber !== "string" ||
+      allocation.questionNumber.trim() !== questions[index].questionNumber
+    ) {
+      throw new Error(
+        "AI mark allocations must match the extracted question order."
+      );
+    }
+    if (
+      typeof allocation.maxMarks !== "number" ||
+      !Number.isFinite(allocation.maxMarks) ||
+      allocation.maxMarks <= 0
+    ) {
+      throw new Error(
+        `AI must assign positive finite marks to question ${questions[index].questionNumber}.`
+      );
+    }
+    const printedMarks =
+      questions[index].printedMarks ?? questions[index].maxMarks;
+    if (
+      Number.isFinite(printedMarks) &&
+      Math.abs(allocation.maxMarks - printedMarks) > 0.01
+    ) {
+      throw new Error(
+        `AI must preserve the printed marks for question ${questions[index].questionNumber}.`
+      );
+    }
+    return allocation.maxMarks;
+  });
+
+  const distribution = calculateMaximumMarks(
+    questions.map((question, index) => ({
+      ...question,
+      maxMarks: allocations[index],
+    })),
+    attemptRules
+  );
+  if (
+    !distribution.complete ||
+    Math.abs(distribution.total - maximumMarks) > 0.01
+  ) {
+    throw new Error(
+      `AI mark allocations total ${distribution.total} and do not add up to the configured maximum of ${maximumMarks}.`
+    );
+  }
+
+  return allocations;
+}
+
+async function proposeMarkDistribution(questions, maximumMarks, attemptRules = []) {
+  const result = await requestJson(
+    "You are an examiner proposing a fair mark distribution. Use the printed marks when available and do not invent or alter question content. Return only JSON.",
+    `Propose a positive maximum-mark allocation for every question below. Preserve each questionNumber exactly and return allocations in the same order. After counting only one alternative for each choiceGroupId and applying these attempt rules, the maximum must equal ${maximumMarks}: ${JSON.stringify(attemptRules)}. Alternatives with the same choiceGroupId must receive equal marks.
+Return JSON: {"allocations":[{"questionNumber":"1(a)","maxMarks":2}]}.
+Questions:
+${JSON.stringify(
+      questions.map((question) => ({
+        questionNumber: question.questionNumber,
+        question: question.question,
+        section: question.section,
+        choiceGroupId: question.choiceGroupId || "",
+        attemptGroupId: question.attemptGroupId || "",
+        printedMarks: question.printedMarks ?? question.maxMarks,
+      }))
+    )}`
+  );
+
+  try {
+    return validateProposedMarkDistribution(
+      result,
+      questions,
+      maximumMarks,
+      attemptRules
+    );
+  } catch (error) {
+    throw new OpenRouterError(
+      `OpenRouter returned an invalid proposed mark distribution: ${error.message}`,
+      502,
+      "invalid_answer_key"
+    );
+  }
+}
+
 function isReliableForAutomaticEvaluation(questions, answers, referenceAnswers) {
   if (!Array.isArray(questions) || !questions.length || !Array.isArray(answers)) {
     return false;
@@ -916,7 +1290,13 @@ function isReliableForAutomaticEvaluation(questions, answers, referenceAnswers) 
   });
 }
 
-async function evaluateQuestions(questions, answers, referenceAnswers, difficulty) {
+async function evaluateQuestions(
+  questions,
+  answers,
+  referenceAnswers,
+  difficulty,
+  attemptRules = []
+) {
   if (
     questions.some(
       (question) =>
@@ -1008,32 +1388,50 @@ async function evaluateQuestions(questions, answers, referenceAnswers, difficult
   });
 
   if (aiQuestionIndexes.length) {
-    const aiQuestions = aiQuestionIndexes.map((index) => questions[index]);
-    const aiJoined = aiQuestionIndexes.map((index) => joined[index]);
-    const result = await requestJson(
-      "You are a fair examiner. The approved reference answer is the grading authority. Award partial marks using the stated maximum marks and marking notes. Accept equivalent wording. Do not reward unsupported claims. Return only JSON.",
-      `Evaluate each student answer against its AI-generated model answer and question-specific reference rubric.
+    const aiQuestionItems = aiQuestionIndexes.map((questionIndex) => ({
+      questionIndex,
+      question: questions[questionIndex],
+      joined: joined[questionIndex],
+    }));
+    const indexedEvaluations = await requestInChunks(
+      aiQuestionItems,
+      aiQuestionItems.length,
+      async (batch) => {
+        const result = await requestJson(
+          "You are a fair examiner. The teacher-approved reference answer is the grading authority. Award partial marks using the stated maximum marks and question-specific rubric. Accept equivalent wording and sound alternative methods. Do not reward unsupported claims or keyword overlap alone. Return only JSON.",
+          `Evaluate each student answer separately against its approved model answer and question-specific reference rubric.
 Difficulty: ${difficulty}
 For very_short_answer and short_answer, check required concepts and accept equivalent wording. For long_answer and descriptive, assess completeness, structure, reasoning, and technical correctness. For numerical, assess formula selection, substitution, calculation steps, and final answer, awarding step-wise partial marks. For programming, assess logic, algorithm, syntax, output, and edge cases, awarding credit for correct logic despite minor syntax errors. For diagram_based, assess visible labels and required concepts; do not claim to verify details that OCR cannot read. Do not deduct subject marks for minor grammar/spelling errors. Do not replace an approved reference answer with a new answer. Set idealAnswer to the supplied approvedReferenceAnswer.
+For diagrams, only grade structure and labels when they are actually represented in the extracted answer; if the diagram cannot be interpreted from the provided content, state that it needs teacher review and do not infer missing visual details.
 Use referenceRubric as the planned marking points; accept equivalent correct alternatives and adjust only when the question requires. Never invent student content. Return exactly one evaluation per provided question in this shape:
 {"evaluations":[{"marksAwarded":0,"rubricBreakdown":[{"criterion":"","availableMarks":0,"awardedMarks":0}],"correctConcepts":[],"missingConcepts":[],"mistakes":[{"category":"","studentStatement":"","whatIsWrong":"","correctExplanation":"","marksDeducted":0,"improvement":""}],"idealAnswer":"","explanation":"","improvementSuggestions":[],"confidence":0.0,"annotations":[{"type":"tick|cross|underline|highlight|comment","pageNumber":1,"text":"","explanation":""}]}]}.
 Each rubric's availableMarks must sum exactly to that question's maximum and awardedMarks must sum to marksAwarded. Each question's awarded marks and each deduction must be bounded by that question's maximum. Do not return coordinates; verified OCR bounding boxes are not available, so use only page-level comments. Mark unanswered questions zero.
 Questions and answers:
-${JSON.stringify(aiJoined)}`
+${JSON.stringify(batch.map((item) => item.joined))}`
+        );
+
+        let batchEvaluations;
+        try {
+          batchEvaluations = validateEvaluationResult(
+            result,
+            batch.map((item) => item.question)
+          );
+        } catch (error) {
+          throw new OpenRouterError(
+            `OpenRouter returned an invalid evaluation: ${error.message}`,
+            502,
+            "invalid_answer_key"
+          );
+        }
+
+        return batchEvaluations.map((evaluation, index) => ({
+          questionIndex: batch[index].questionIndex,
+          evaluation,
+        }));
+      }
     );
 
-    let aiEvaluations;
-    try {
-      aiEvaluations = validateEvaluationResult(result, aiQuestions);
-    } catch (error) {
-      throw new OpenRouterError(
-        `OpenRouter returned an invalid evaluation: ${error.message}`,
-        502,
-        "invalid_evaluation"
-      );
-    }
-    aiEvaluations.forEach((evaluation, subsetIndex) => {
-      const questionIndex = aiQuestionIndexes[subsetIndex];
+    indexedEvaluations.forEach(({ questionIndex, evaluation }) => {
       evaluation.idealAnswer = joined[questionIndex].approvedReferenceAnswer;
       const answerIndex = questions[questionIndex].answerIndex;
       const answerPage =
@@ -1050,24 +1448,24 @@ ${JSON.stringify(aiJoined)}`
     });
   }
 
-  const totalAwarded = evaluations.reduce(
-    (sum, item) => sum + item.marksAwarded,
-    0
-  );
-  const totalMaximum = questions.reduce(
-    (sum, question) => sum + question.maxMarks,
-    0
+  const totals = calculateAttemptableTotals(
+    questions,
+    evaluations,
+    attemptRules
   );
 
   return {
     evaluations,
-    totalAwarded,
-    totalMaximum,
-    percentage: totalMaximum ? (totalAwarded / totalMaximum) * 100 : 0,
+    totalAwarded: totals.totalAwarded,
+    totalMaximum: totals.totalMaximum,
+    percentage: totals.totalMaximum
+      ? (totals.totalAwarded / totals.totalMaximum) * 100
+      : 0,
   };
 }
 
 module.exports = {
+  getStructuredOutputMaxTokens,
   extractQuestionPaper,
   extractQuestions,
   extractStudentAnswers,
@@ -1087,4 +1485,6 @@ module.exports = {
   isReliableForAutomaticEvaluation,
   EvaluationInputError,
   validateEvaluationResult,
+  validateProposedMarkDistribution,
+  proposeMarkDistribution,
 };

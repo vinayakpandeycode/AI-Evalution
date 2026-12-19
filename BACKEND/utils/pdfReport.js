@@ -123,6 +123,17 @@ async function createEvaluationPdf(evaluation, sourceBuffers) {
   writeParagraph(
     `Attempted: ${evaluation.attemptedQuestions || 0}; unanswered: ${evaluation.unattemptedQuestions || 0}; correct: ${evaluation.correctQuestions || 0}; partial: ${evaluation.partiallyCorrectQuestions || 0}; incorrect: ${evaluation.incorrectQuestions || 0}`
   );
+  if (Number.isFinite(evaluation.unansweredMarks)) {
+    writeParagraph(`Maximum marks for confirmed unanswered questions: ${evaluation.unansweredMarks}`);
+  }
+  if (evaluation.sectionStatistics?.length) {
+    writeParagraph("Section-wise results", { heading: true });
+    evaluation.sectionStatistics.forEach((section) => {
+      writeParagraph(
+        `${section.section}: ${section.totalAwarded}/${section.totalMaximum} (${Number(section.percentage || 0).toFixed(1)}%)`
+      );
+    });
+  }
   if (evaluation.teacherReviewStatus === "approved") {
     writeParagraph(
       `Teacher-approved total: ${evaluation.teacherTotalAwarded} / ${evaluation.totalMaximum} (${Number(evaluation.teacherPercentage).toFixed(1)}%, grade ${evaluation.teacherGrade})`
@@ -142,7 +153,9 @@ async function createEvaluationPdf(evaluation, sourceBuffers) {
       Number.isInteger(question.answerIndex) &&
       evaluation.answers[question.answerIndex]
         ? evaluation.answers[question.answerIndex].answer
-        : "Unanswered";
+        : question.answerStatus === "unanswered"
+          ? "Teacher-confirmed unanswered"
+          : "No readable answer extracted — teacher review required";
 
     writeParagraph(
       `${question.questionNumber} (${result.marksAwarded}/${question.maxMarks}): ${question.question}`,
@@ -208,6 +221,15 @@ async function createEvaluationPdf(evaluation, sourceBuffers) {
         indent: 10,
       });
     }
+    if (result.correctConcepts?.length) {
+      writeParagraph(`Correct concepts demonstrated: ${result.correctConcepts.join("; ")}`, {
+        indent: 10,
+      });
+    }
+    writeParagraph(
+      `AI grading confidence: ${(Number(result.confidence || 0) * 100).toFixed(0)}%; teacher review: ${evaluation.teacherReviewStatus || "pending"}`,
+      { indent: 10 }
+    );
     if (result.improvementSuggestions.length) {
       writeParagraph(
         `Improvement: ${result.improvementSuggestions.join("; ")}`,

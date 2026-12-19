@@ -1,5 +1,4 @@
-import React from "react";
-import { motion } from "framer-motion";
+import { motion as Motion } from "framer-motion";
 import { useInView } from "react-intersection-observer";
 import "./Features.css";
 
@@ -20,17 +19,17 @@ const Features = () => {
 
   return (
     <div ref={ref} className="features-container">
-      <motion.h2
+      <Motion.h2
         initial={{ opacity: 0, y: -30 }}
         animate={inView ? { opacity: 1, y: 0 } : { opacity: 0, y: -30 }}
         transition={{ duration: 0.6, ease: "easeOut" }}
       >
         Features Used
-      </motion.h2>
+      </Motion.h2>
       
       <div className="features-grid">
         {features.map((feature, index) => (
-          <motion.div
+          <Motion.div
           key={index}
           className="feature-box"
           initial={{ opacity: 0, y: 30 }}
@@ -47,7 +46,7 @@ const Features = () => {
           }}
         >
           {feature}
-        </motion.div>
+        </Motion.div>
         
         ))}
       </div>

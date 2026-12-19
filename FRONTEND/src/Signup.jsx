@@ -4,10 +4,9 @@ import { FaUser, FaEnvelope, FaLock, FaGoogle } from "react-icons/fa";
 
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import { API_BASE_URL } from "./api";
+import { getUsableStoredToken } from "./api";
 import "./Signup.css";
-
-const API_BASE_URL =
-  import.meta.env.VITE_BACKEND_URL || "https://ai-evaluaite.onrender.com";
 
 const Signup = () => {
   const [formData, setFormData] = useState({
@@ -21,7 +20,7 @@ const Signup = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
+    const token = getUsableStoredToken();
 
     if (token) {
       navigate("/");
@@ -58,22 +57,25 @@ const Signup = () => {
 
       const data = await response.json();
 
-      console.log("Signup Response:", data);
-
-      if (response.ok) {
+      if (response.ok && data.token) {
         localStorage.setItem("token", data.token);
         navigate("/");
+      } else if (response.ok) {
+        setError("The server did not return an authentication token.");
       } else {
         if (data.msg?.toLowerCase().includes("already")) {
-          alert("Email is already registered. Please login instead.");
-          navigate("/login");
+          setError("Email is already registered. Sign in with your existing password.");
         } else {
           setError(data.msg || "Signup failed");
         }
       }
     } catch (error) {
       console.error("Signup Error:", error);
-      setError("Something went wrong");
+      setError(
+        error instanceof TypeError
+          ? `Could not connect to the server at ${API_BASE_URL}. Please try again later.`
+          : "Something went wrong"
+      );
     } finally {
       setLoading(false);
     }
