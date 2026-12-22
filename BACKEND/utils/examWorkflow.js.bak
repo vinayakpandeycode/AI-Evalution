@@ -1,0 +1,424 @@
+const MARK_TOLERANCE = 0.01;
+
+class MarkDistributionError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "MarkDistributionError";
+  }
+}
+
+function normalizeMaximumMarks(value) {
+  const maximumMarks = Number(value);
+  if (!Number.isFinite(maximumMarks) || maximumMarks <= 0 || maximumMarks > 10000) {
+    throw new MarkDistributionError(
+      "Maximum marks must be a positive number no greater than 10000."
+    );
+  }
+  return maximumMarks;
+}
+
+/**
+ * Converts flat questions into independently attemptable units.
+ * Questions with the same choiceGroupId in the same section form one OR unit.
+ */
+function buildQuestionUnits(questions) {
+  const unitsByKey = new Map();
+
+  questions.forEach((question, index) => {
+    const section = String(question.section || "Unsectioned").trim() || "Unsectioned";
+    const choiceGroupId =
+      typeof question.choiceGroupId === "string"
+        ? question.choiceGroupId.trim()
+        : "";
+
+    const key = choiceGroupId
+      ? `${section}::choice::${choiceGroupId}`
+      : `${section}::question::${index}`;
+
+    if (!unitsByKey.has(key)) {
+      unitsByKey.set(key, {
+        section,
+        choiceGroupId: choiceGroupId || null,
+        questions: [],
+      });
+    }
+
+    unitsByKey.get(key).questions.push(question);
+  });
+
+  return [...unitsByKey.values()].map((unit) => {
+    const marks = unit.questions.map((question) => question.maxMarks);
+
+    if (marks.some((value) => !Number.isFinite(value) || value <= 0)) {
+      return { ...unit, maxMarks: null };
+    }
+
+    if (
+      unit.choiceGroupId &&
+      marks.some((value) => Math.abs(value - marks[0]) > MARK_TOLERANCE)
+    ) {
+      throw new MarkDistributionError(
+        `OR alternatives in choice group ${unit.choiceGroupId} must have equal maximum marks.`
+      );
+    }
+
+    return {
+      ...unit,
+      maxMarks: unit.choiceGroupId ? marks[0] : marks[0],
+    };
+  });
+}
+
+/**
+ * Calculates the maximum possible marks after applying explicit attempt rules.
+ *
+ * attemptRules example:
+ * [{ section: "B", attemptAny: 3, totalQuestions: 5 }]
+ *
+ * Without attemptRules or choiceGroupId, legacy all-questions-required
+ * behaviour is preserved.
+ */
+function calculateMaximumMarks(questions, attemptRules = []) {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { complete: false, total: null, units: [] };
+  }
+
+  if (!Array.isArray(attemptRules)) {
+    throw new MarkDistributionError("Attempt rules must be an array.");
+  }
+
+  const units = buildQuestionUnits(questions);
+
+  if (units.some((unit) => unit.maxMarks === null)) {
+    return { complete: false, total: null, units };
+  }
+
+  const rulesBySection = new Map();
+
+  for (const rule of attemptRules) {
+    const section = String(rule?.section || "").trim();
+    const attemptAny = Number(rule?.attemptAny);
+    const totalQuestions =
+      rule?.totalQuestions == null ? null : Number(rule.totalQuestions);
+
+    if (
+      !section ||
+      !Number.isInteger(attemptAny) ||
+      attemptAny <= 0 ||
+      (totalQuestions !== null &&
+        (!Number.isInteger(totalQuestions) || totalQuestions <= 0)) ||
+      rulesBySection.has(section)
+    ) {
+      throw new MarkDistributionError(
+        "An attempt rule has an invalid section, attempt count, or duplicate section."
+      );
+    }
+
+    rulesBySection.set(section, { attemptAny, totalQuestions });
+  }
+
+  const sections = new Map();
+  for (const unit of units) {
+    if (!sections.has(unit.section)) sections.set(unit.section, []);
+    sections.get(unit.section).push(unit);
+  }
+
+  for (const [section, rule] of rulesBySection) {
+    const sectionUnits = sections.get(section);
+
+    if (
+      !sectionUnits ||
+      rule.attemptAny > sectionUnits.length ||
+      (rule.totalQuestions !== null &&
+        rule.totalQuestions !== sectionUnits.length)
+    ) {
+      throw new MarkDistributionError(
+        `Attempt rule for section ${section} does not match its extracted question groups.`
+      );
+    }
+  }
+
+  let total = 0;
+
+  for (const [section, sectionUnits] of sections) {
+    const rule = rulesBySection.get(section);
+
+    if (!rule) {
+      total += sectionUnits.reduce((sum, unit) => sum + unit.maxMarks, 0);
+      continue;
+    }
+
+    const highestMarks = sectionUnits
+      .map((unit) => unit.maxMarks)
+      .sort((a, b) => b - a)
+      .slice(0, rule.attemptAny);
+
+    total += highestMarks.reduce((sum, marks) => sum + marks, 0);
+  }
+
+  return { complete: true, total, units };
+}
+
+function getDistributionStatus(questions, maximumMarks, attemptRules = []) {
+  const configuredMaximum = normalizeMaximumMarks(maximumMarks);
+  const distribution = calculateMaximumMarks(questions, attemptRules);
+  const complete = distribution.complete;
+  const total = complete ? distribution.total : null;
+
+  return {
+    complete,
+    total,
+    matchesMaximum:
+      complete && Math.abs(total - configuredMaximum) <= MARK_TOLERANCE,
+    maximumMarks: configuredMaximum,
+  };
+}
+
+function validateConfirmedDistribution(
+  questions,
+  proposedQuestions,
+  maximumMarks,
+  attemptRules = []
+) {
+  const configuredMaximum = normalizeMaximumMarks(maximumMarks);
+
+  if (
+    !Array.isArray(proposedQuestions) ||
+    proposedQuestions.length !== questions.length
+  ) {
+    throw new MarkDistributionError(
+      "Confirm a mark allocation for every extracted question."
+    );
+  }
+
+  const normalized = questions.map((question, index) => {
+    const proposal = proposedQuestions[index];
+
+    if (
+      !proposal ||
+      String(proposal.questionNumber || "").trim() !== question.questionNumber
+    ) {
+      throw new MarkDistributionError(
+        "Question numbers and their mark allocations must remain in the extracted order."
+      );
+    }
+
+    const maxMarks = Number(proposal.maxMarks);
+
+    if (!Number.isFinite(maxMarks) || maxMarks <= 0) {
+      throw new MarkDistributionError(
+        `Enter a positive maximum mark for question ${question.questionNumber}.`
+      );
+    }
+
+    const source =
+      typeof question.toObject === "function" ? question.toObject() : question;
+
+    return { ...source, maxMarks };
+  });
+
+  const distribution = calculateMaximumMarks(normalized, attemptRules);
+
+  if (!distribution.complete) {
+    throw new MarkDistributionError(
+      "Confirm a positive mark allocation for every question."
+    );
+  }
+
+  if (Math.abs(distribution.total - configuredMaximum) > MARK_TOLERANCE) {
+    throw new MarkDistributionError(
+      `The confirmed question marks total ${distribution.total}, but the configured maximum is ${configuredMaximum}.`
+    );
+  }
+
+  return normalized;
+}
+
+function calculateEvaluationStatistics(questions, answers, evaluations) {
+  const sections = new Map();
+  let unansweredMarks = 0;
+
+  for (let index = 0; index < questions.length; index += 1) {
+    const question = questions[index];
+    const result = evaluations[index];
+    const section = question.section || "Unsectioned";
+    const summary = sections.get(section) || {
+      section,
+      totalAwarded: 0,
+      totalMaximum: 0,
+      questions: 0,
+    };
+
+    summary.totalAwarded += result.marksAwarded;
+    summary.totalMaximum += question.maxMarks;
+    summary.questions += 1;
+    sections.set(section, summary);
+
+    const answer =
+      Number.isInteger(question.answerIndex) &&
+      answers[question.answerIndex]?.answer?.trim();
+
+    if (!answer) unansweredMarks += question.maxMarks;
+  }
+
+  return {
+    sections: [...sections.values()].map((section) => ({
+      ...section,
+      percentage: section.totalMaximum
+        ? (section.totalAwarded / section.totalMaximum) * 100
+        : 0,
+    })),
+    unansweredMarks,
+  };
+}
+
+function findUnresolvedAnswers(questions, answers, unansweredConfirmed = []) {
+  const confirmed = new Set(unansweredConfirmed.map(String));
+
+  return questions.filter((question) => {
+    const answer =
+      Number.isInteger(question.answerIndex) && answers[question.answerIndex];
+
+    if (answer?.answer?.trim()) {
+      return Number(answer.confidence) < 0.75 && answer.teacherVerified !== true;
+    }
+
+    return !confirmed.has(question.questionNumber);
+  });
+}
+
+function findUnmatchedAnswerIndexes(questions, answers) {
+  const assigned = new Set(
+    questions
+      .map((question) => question.answerIndex)
+      .filter(Number.isInteger)
+  );
+
+  return answers
+    .map((answer, index) =>
+      answer?.answer?.trim() && !assigned.has(index) ? index : null
+    )
+    .filter(Number.isInteger);
+}
+
+module.exports = {
+  MARK_TOLERANCE,
+  MarkDistributionError,
+  buildQuestionUnits,
+  calculateMaximumMarks,
+  calculateEvaluationStatistics,
+  findUnresolvedAnswers,
+  findUnmatchedAnswerIndexes,
+  getDistributionStatus,
+  normalizeMaximumMarks,
+  validateConfirmedDistribution,
+};
+test("OR alternatives count as one question when calculating maximum marks", () => {
+  const paper = [
+    ...Array.from({ length: 7 }, (_, index) => ({
+      questionNumber: `A${index + 1}`,
+      section: "A",
+      maxMarks: 2,
+    })),
+    ...Array.from({ length: 5 }, (_, index) => ({
+      questionNumber: `B${index + 1}`,
+      section: "B",
+      maxMarks: 7,
+    })),
+    ...Array.from({ length: 5 }, (_, index) => [
+      {
+        questionNumber: `C${index + 1}(a)`,
+        section: "C",
+        choiceGroupId: `C${index + 1}`,
+        maxMarks: 7,
+      },
+      {
+        questionNumber: `C${index + 1}(b)`,
+        section: "C",
+        choiceGroupId: `C${index + 1}`,
+        maxMarks: 7,
+      },
+    ]).flat(),
+  ];
+
+  const status = getDistributionStatus(paper, 70, [
+    { section: "B", attemptAny: 3, totalQuestions: 5 },
+  ]);
+
+  assert.equal(status.complete, true);
+  assert.equal(status.total, 70);
+  assert.equal(status.matchesMaximum, true);
+});
+
+test("rejects an OR group whose alternatives have different maximum marks", () => {
+  const paper = [
+    {
+      questionNumber: "Q1(a)",
+      section: "A",
+      choiceGroupId: "Q1",
+      maxMarks: 5,
+    },
+    {
+      questionNumber: "Q1(b)",
+      section: "A",
+      choiceGroupId: "Q1",
+      maxMarks: 7,
+    },
+  ];
+
+  assert.throws(
+    () => getDistributionStatus(paper, 5),
+    /must have equal maximum marks/
+  );
+});
+
+test("attempt rules must match the number of extracted question groups", () => {
+  const paper = [
+    { questionNumber: "B1", section: "B", maxMarks: 7 },
+    { questionNumber: "B2", section: "B", maxMarks: 7 },
+  ];
+
+  assert.throws(
+    () =>
+      getDistributionStatus(paper, 7, [
+        { section: "B", attemptAny: 3, totalQuestions: 5 },
+      ]),
+    /does not match/
+  );
+});
+
+test("confirmed allocations validate against optional attempts and OR groups", () => {
+  const paper = [
+    { questionNumber: "B1", section: "B", maxMarks: 7 },
+    { questionNumber: "B2", section: "B", maxMarks: 7 },
+    { questionNumber: "B3", section: "B", maxMarks: 7 },
+    { questionNumber: "B4", section: "B", maxMarks: 7 },
+    { questionNumber: "B5", section: "B", maxMarks: 7 },
+    {
+      questionNumber: "C1(a)",
+      section: "C",
+      choiceGroupId: "C1",
+      maxMarks: 7,
+    },
+    {
+      questionNumber: "C1(b)",
+      section: "C",
+      choiceGroupId: "C1",
+      maxMarks: 7,
+    },
+  ];
+
+  const allocations = paper.map((question) => ({
+    questionNumber: question.questionNumber,
+    maxMarks: question.maxMarks,
+  }));
+
+  const result = validateConfirmedDistribution(
+    paper,
+    allocations,
+    28,
+    [{ section: "B", attemptAny: 3, totalQuestions: 5 }]
+  );
+
+  assert.equal(result.length, 7);
+});
