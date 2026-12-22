@@ -23,6 +23,7 @@ const studyRoutes = require("./routes/studyRoutes");
 const app = express();
 
 // CORS CONFIGURATION
+
 const allowedOrigins = [
   process.env.CLIENT_URL,
   "http://localhost:5173",
@@ -31,7 +32,9 @@ const allowedOrigins = [
   "https://ai-evuation.vercel.app",
   "https://ai-evalution-jade.vercel.app",
   "https://ai-evalution-qhwf.vercel.app",
+  "https://ai-evalution-f3jxwqv6p-vinayak-bd9a.vercel.app",
 ].filter(Boolean);
+
 
 console.log("Allowed CORS origins:");
 console.log(allowedOrigins);
