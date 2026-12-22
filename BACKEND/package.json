@@ -4,9 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test"
-  },
+  "start": "node server.js",
+  "test": "node --test",
+  "postinstall": "patch-package"
+},
   "keywords": [],
   "author": "",
   "license": "ISC",
@@ -36,5 +37,8 @@
     "pdf-parse": "^2.4.5",
     "pptxgenjs": "^3.12.0",
     "streamifier": "^0.1.1"
+  },
+  "devDependencies": {
+    "patch-package": "^8.0.1"
   }
 }
