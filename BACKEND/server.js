@@ -89,8 +89,8 @@ if (!process.env.MONGO_URI) {
       console.log("MongoDB Connected");
     })
     .catch((err) => {
-      console.error("MongoDB Error:", err.message);
-    });
+  console.error("MongoDB Error:", err.message);
+});
 }
 
 // API ROUTES
