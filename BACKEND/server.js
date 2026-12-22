@@ -79,18 +79,43 @@ app.use(
 app.use(passport.initialize());
 app.use(passport.session());
 
-// MONGODB
+// MONGODB CONNECTION
 if (!process.env.MONGO_URI) {
-  console.error("MONGO_URI is not configured.");
+  console.error("[MongoDB] MONGO_URI is not configured.");
 } else {
   mongoose
     .connect(process.env.MONGO_URI)
     .then(() => {
-      console.log("MongoDB Connected");
+      console.log("[MongoDB] Connected successfully.");
     })
     .catch((err) => {
-  console.error("MongoDB Error:", err.message);
-});
+      console.error("[MongoDB] Connection failed:", {
+        name: err.name,
+        message: err.message,
+        code: err.code,
+        cause: err.cause
+          ? {
+              name: err.cause.name,
+              message: err.cause.message,
+              code: err.cause.code,
+            }
+          : undefined,
+      });
+
+      // Individual MongoDB server diagnostics
+      const servers = err.reason?.servers;
+
+      if (servers instanceof Map) {
+        for (const [address, server] of servers.entries()) {
+          console.error("[MongoDB] Server detail:", {
+            address,
+            errorName: server.error?.name,
+            errorMessage: server.error?.message,
+            errorCode: server.error?.code,
+          });
+        }
+      }
+    });
 }
 
 // API ROUTES
