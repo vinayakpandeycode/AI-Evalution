@@ -42,9 +42,18 @@ console.log(allowedOrigins);
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
+      const isAllowedVercelPreview =
+  /^https:\/\/ai-evalution-[a-z0-9-]+-vinayak-bd9a\.vercel\.app$/.test(
+    origin || ""
+  );
+
+if (
+  !origin ||
+  allowedOrigins.includes(origin) ||
+  isAllowedVercelPreview
+) {
+  return callback(null, true);
+}
 
       console.error("CORS blocked origin:", origin);
       return callback(new Error("Not allowed by CORS"));
