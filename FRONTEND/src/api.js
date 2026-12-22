@@ -1,9 +1,10 @@
 import axios from "axios";
 
 const configuredBackendUrl = import.meta.env.VITE_BACKEND_URL?.trim();
-const defaultBackendUrl = import.meta.env.DEV
-  ? "http://localhost:5000"
-  : "https://ai-evaluaite-backend.onrender.com";
+
+const BACKEND_URL = configuredBackendUrl
+  ? configuredBackendUrl.replace(/\/+$/, "")
+  : "https://ai-evaluaite-backend2.vercel.app";
 
 export const API_BASE_URL = (
   configuredBackendUrl || defaultBackendUrl
